@@ -17,7 +17,7 @@ pub struct Schedule {
     pub events: Vec<Event>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct State {
     pub id: u64,
     pub event: Event,
@@ -45,7 +45,11 @@ pub enum EventKind {
 }
 
 impl Schedule {
-    fn push_schedule(&self) -> anyhow::Result<()>{
+    pub fn new() -> Self {
+        Self { events: Vec::new()}
+    }
+
+    pub fn push_schedule(&self) -> anyhow::Result<()>{
         
         let schedule_string_conversion = toml::to_string(self)
             .context("Schedule conversion to string failed {}")?;
@@ -53,6 +57,31 @@ impl Schedule {
         std::fs::write(SCHEDULES_FILE, schedule_string_conversion)
             .context("Write schedule string to file failed {}")?;
 
+        Ok(())
+    }
+
+    pub fn remove_events(&mut self, specific_id: Option<u64>) -> anyhow::Result<()> {
+    // Remove specific event if an id is provided, otherwise remove outdated events
+     
+        match specific_id {
+            None => {
+                self.events
+                    .retain_mut(|event| {
+                        // Remove all one time events that have already passed (keep events in the
+                        // future)
+                        match event.kind {
+                            EventKind::Once(datetime) => {
+                                datetime > Utc::now()
+                            },
+                            _ => true
+                        }
+                    })
+            },
+            Some(index) => {
+                self.events
+                    .retain_mut(|event| {event.id != index})
+            }
+        }
         Ok(())
     }
 }
@@ -103,6 +132,20 @@ impl Event {
     }
 }
 
+impl State {
+    // Checks to see if the state is outdated. 
+    // Returns true if the state and rtc was cleared.
+    // Returns false otherwise. 
+    pub fn clear_if_outdated(&self, current_time: DateTime<Utc>) -> anyhow::Result<bool> {
+
+        if self.scheduled_datetime > current_time {
+            return Ok(false)
+        }
+
+        remove_state()?;
+        Ok(true)
+    }
+}
 
 pub fn add_to_schedule(event_in: Event) -> anyhow::Result<()> {
     
@@ -129,26 +172,6 @@ pub fn retrieve_saved_schedule() -> anyhow::Result<Schedule> {
 
 }
 
-pub fn clean_up_schedule() -> anyhow::Result<()> {
-    if wakealarm_exists().is_err() {
-        bail!("Cannot check schedules. Unable to confirm files exist")
-    }
- 
-    let mut current_schedule = retrieve_saved_schedule()?;
-
-    current_schedule.events
-        .retain_mut(|event| {
-            // Remove all one time events that have already passed
-            match event.kind {
-                EventKind::Once(datetime) => {
-                    datetime > Utc::now()
-                },
-                _ => true
-            }
-        });
-
-    current_schedule.push_schedule()
-}
 
 pub fn write_to_rtc(scheduled_datetime: DateTime<Utc>) -> anyhow::Result<String> {
 
@@ -190,8 +213,15 @@ pub fn save_state(state: &State) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn remove_state() -> anyhow::Result<()> { 
+    std::fs::write(STATE_FILE, "")?;
+    reset_rtc_alarm()?; 
+    Ok(())
+}
+
+
 pub fn load_state() -> anyhow::Result<State> {
-    let state_file_contents: String = std::fs::read_to_string(SCHEDULES_FILE)
+    let state_file_contents: String = std::fs::read_to_string(STATE_FILE)
         .context("Read state from file failed")?;
     let retrieved_state: State = toml::from_str(&state_file_contents)
         .context("String conversion to state failed")?;

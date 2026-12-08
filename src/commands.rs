@@ -1,8 +1,9 @@
-use crate::{ScheduleTime, Event, EventKind, State, parse_relative_time, parse_absolute_time, parse_time_of_day, get_unused_id, add_to_schedule, reset_rtc_alarm, clean_up_schedule, retrieve_saved_schedule, load_state, save_state, write_to_rtc};
+use crate::{ScheduleTime, Event, EventKind, State, parse_relative_time, parse_absolute_time, parse_time_of_day, get_unused_id, add_to_schedule, reset_rtc_alarm, retrieve_saved_schedule, load_state, save_state, write_to_rtc};
 use chrono_humanize::HumanTime;
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
 use crate::time::is_less_than_month;
+use crate::schedule::{Schedule, remove_state};
 
 
 pub fn schedule_event (time: String, date: Option<String>) -> anyhow::Result<()>{
@@ -57,15 +58,29 @@ pub fn cancel_event(cancel_next: bool) -> anyhow::Result<()>{
 }
 
 pub fn refresh_events() -> anyhow::Result<()> {
-    // Clear out events that are passed
-    clean_up_schedule()?;
+    // Remove all events already passed 
+    let mut saved_schedule: Schedule = retrieve_saved_schedule()?;
+    saved_schedule.remove_events(None)?;
+    saved_schedule.push_schedule()?;
 
-    let alarm_list = retrieve_saved_schedule()?.events;
+
+
+    let state_if_any: Result<State, anyhow::Error> = load_state();
+
+    // Check if state exists, then clear current state and rtc if the state is outdated.
+    if let Ok(state) = state_if_any.as_ref() && !state.clear_if_outdated(Utc::now()).unwrap_or(false) {
+            bail!("Saved state is still valid. Skipping refresh")
+    }
+
+    // No state or outdated state
+
+    let alarm_list = saved_schedule.events;
     
     if alarm_list.is_empty() {
         bail!("No saved alarms. Skipping refresh")
     }
 
+    // Create states from saved alarms then select the soonest one
     let next_alarm_state: State = alarm_list
         .iter()
         .map(|event| 
@@ -79,28 +94,49 @@ pub fn refresh_events() -> anyhow::Result<()> {
         .min_by_key(|state| state.scheduled_datetime)
         .context("No next alarm found")?;
 
-    let current_saved_state = load_state();
 
     // If a saved state exists, check if it's scheduled before the proposed time.
     // If if is, do not update.
-    if let Ok(saved_state) = current_saved_state {
-        if saved_state.scheduled_datetime < next_alarm_state.scheduled_datetime {
+    if let Ok(saved_state) = state_if_any 
+        && saved_state.scheduled_datetime < next_alarm_state.scheduled_datetime {
             bail!("Current rtc is before nearest event. Keeping")
-        }
-
-        if saved_state.scheduled_datetime < Utc::now() {
-            bail!("Proposed time is before now. Skipping.")
-        }
     }
 
     // Outdated or no state found.
+
     
+    // Log and write chosen next alarm
     save_state(&next_alarm_state)?;
 
-    reset_rtc_alarm()?;
     write_to_rtc(next_alarm_state.scheduled_datetime)?;
 
     println!("Alarm scheduled for {}", HumanTime::from(next_alarm_state.scheduled_datetime));
+
+    Ok(())
+}
+
+pub fn remove_all_events() -> anyhow::Result<()> {
+    
+    let empty_schedule: Schedule = Schedule::new();
+    empty_schedule.push_schedule()?;
+    remove_state()?;
+    
+    Ok(())
+}
+
+pub fn remove_event(index: u64) -> anyhow::Result<()> {
+    let mut current_schedule = retrieve_saved_schedule()?;
+
+    let current_state = load_state()?;
+
+    current_schedule.remove_events(Some(index))?;
+    current_schedule.push_schedule()?;
+
+    if current_state.id == index {
+        // Refresh state with new event if we deleted the current one
+        remove_state()?;
+        refresh_events()?;
+    }
 
     Ok(())
 }

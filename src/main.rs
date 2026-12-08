@@ -2,19 +2,16 @@ mod time;
 mod schedule;
 mod commands;
 
-use std::{fmt::write, result, path::Path};
+use std::{path::Path};
 
-use chrono::{DateTime, Utc};
-use chrono_humanize::HumanTime;
 pub use time::{ScheduleTime, parse_relative_time, parse_absolute_time, parse_time_of_day};
 use schedule::{write_to_rtc, reset_rtc_alarm};
 use clap::{Parser, Subcommand};
 use anyhow::{Context, bail};
 use constcat::concat;
-use toml::value::Datetime;
 
-use crate::schedule::{Event, EventKind, ResolvedEvent, State, add_to_schedule, clean_up_schedule, get_unused_id, load_state, retrieve_saved_schedule, save_state};
-use commands::{schedule_event, cancel_event, refresh_events};
+use crate::schedule::{Event, EventKind, ResolvedEvent, State, add_to_schedule, get_unused_id, load_state, retrieve_saved_schedule, save_state};
+use commands::{schedule_event, cancel_event, refresh_events, remove_all_events, remove_event};
 
 
 
@@ -38,7 +35,13 @@ enum Commands {
         #[arg(short = 'n', long = "next")]
         cancel_next: bool
     },
-    Refresh 
+    Refresh,
+    Remove {
+        #[arg(short = 'a', long = "all")]
+        is_all: bool,
+
+        index: Option<u64>
+    }
 }
 
 const CONFIG_FILE: &str = "/etc/wakectl.toml";
@@ -93,6 +96,19 @@ fn main() -> anyhow::Result<()> {
         },
         Commands::Refresh => {
             refresh_events()
+        },
+        Commands::Remove { is_all, index } => {
+            if is_all {
+                remove_all_events()
+            } else {
+                match index {
+                    None => bail!("Must specify --all or an index to remove"),
+                    Some(i) => {
+                        remove_event(i)
+                    }
+                }
+            }
+
         }
     }
 }
